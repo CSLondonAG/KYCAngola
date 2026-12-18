@@ -189,8 +189,13 @@ st.markdown(
 
 def read_csv_file(path):
     """
-    Parse activity log CSVs using csv.reader to handle embedded commas in
-    the Message field. Format: col[0]=Date, col[1:-1]=Message, col[-1]=Admin.
+    Parse activity log CSVs. Logical columns are Date, Message, Admin, but the
+    Message contains unquoted commas (e.g. "... for User:(123), was changed to
+    Approved by x"), so csv.reader splits it across several physical columns.
+    Some exports also add a stray trailing comma and leave the Admin column
+    blank (the actor only appears inside the message as "... by <name>.").
+    We rebuild the full Message and recover the actor so status text is never
+    truncated.
     """
     import csv
     encodings = ["utf-8", "utf-8-sig", "cp1252", "latin-1"]
@@ -210,15 +215,29 @@ def read_csv_file(path):
     for i, row in enumerate(reader):
         if i == 0:
             continue
-        if len(row) < 3:
+        row = [c.strip() for c in row]
+        # Drop trailing empty columns (stray trailing comma in the export).
+        while row and row[-1] == "":
+            row.pop()
+        if len(row) < 2:
             continue
-        date    = row[0].strip()
-        admin   = row[-1].strip()
-        message = ",".join(row[1:-1]).strip()
-        if not admin and "," in message:
-            last_comma = message.rfind(",")
-            admin   = message[last_comma + 1:].strip()
-            message = message[:last_comma].strip()
+        date = row[0]
+        parts = row[1:]
+        # Treat the final column as Admin only when it is a bare token (a
+        # username). If it still looks like message text — it has spaces or the
+        # "changed to" phrase — then the Message was split and there is no
+        # separate Admin column, so keep every part as the Message.
+        if len(parts) >= 2 and parts[-1] and " " not in parts[-1] and "changed to" not in parts[-1].lower():
+            admin = parts[-1]
+            message = ",".join(parts[:-1]).strip()
+        else:
+            admin = ""
+            message = ",".join(parts).strip()
+        # When the Admin column is blank, recover the actor from "... by <name>."
+        if not admin:
+            m = re.search(r"\bby\s+([A-Za-z0-9._-]+)\.?\s*$", message)
+            if m:
+                admin = m.group(1)
         rows.append({"Date": date, "Message": message, "Admin": admin})
     return pd.DataFrame(rows)
 
